@@ -461,6 +461,12 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
 .nav-item:hover{transform:translateX(4px)}
 .field input:focus{box-shadow:0 0 0 3px var(--orange-soft);border-color:var(--orange)}
 @media (prefers-reduced-motion:reduce){.hero-dots,.btn-logar,.btn-logar::after,.back-btn{animation:none}}
+
+.kind-row{display:flex;gap:8px;margin-bottom:14px}
+.kind-row .btn{flex:1}
+.label-bar svg{display:block;width:100%;max-width:240px;height:76px}
+.c-user b{display:block}.c-user small{display:block;color:var(--muted);font-size:.74rem;white-space:nowrap}
+@media print{#printArea .label-bar svg{width:100%;max-width:none;height:20mm}}
 </style>
 </head>
 <body>
@@ -538,6 +544,7 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
   <div class="card qr-card">
     <div class="qr-head"><h3 id="qrTitle">Etiqueta QR</h3>
       <button class="icon-btn" id="qrClose" type="button" aria-label="Fechar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="kind-row" id="kindRow"><button class="btn sm" type="button" data-k="qr">QR Code</button><button class="btn sm ghost" type="button" data-k="bar">Código de barras</button></div>
     <div id="qrBody"></div>
     <div class="actions">
       <button class="btn" id="qrPrint" type="button"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/></svg>Imprimir</button>
@@ -688,7 +695,8 @@ function matches(p, q){
 }
 function logMove(p, type, qty){
   const m = moves();
-  m.unshift({date:new Date().toISOString(), code:p.code, name:p.name, type, qty});
+  const u = getSession() || {};
+  m.unshift({date:new Date().toISOString(), code:p.code, name:p.name, type, qty, user:u.name || 'Usuário', cpf:u.cpf || ''});
   save(K.moves, m);
 }
 function shake(el){ if(!el) return; el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
@@ -947,7 +955,8 @@ function vCatalog(){
         ${[['all','Todos'],['oficial','Marca Oficial'],['paralela','Marca Paralela']].map(([k,l]) =>
           `<button class="chip ${catFilter===k?'active':''}" type="button" data-f="${k}" aria-pressed="${catFilter===k}">${l}<em>${n[k]}</em></button>`).join('')}
       </div>
-      <button class="btn ghost print-all" type="button" id="cPrint">${ic('printer')}Imprimir etiquetas</button>
+      <button class="btn ghost print-all" type="button" id="cPrint">${ic('printer')}Imprimir QR</button>
+      <button class="btn ghost" type="button" id="cPrintBar">${ic('printer')}Imprimir barras</button>
     </div>
     <p class="count" id="cCount"></p>
     <div class="grid" id="cList"></div>`;
@@ -958,7 +967,8 @@ function vCatalog(){
     $('#cList').innerHTML = list.map(prodCard).join('') || `<div class="card empty" style="grid-column:1/-1">${ic('search','xl')}Nenhum produto encontrado.</div>`;
   };
   $('#cSearch').addEventListener('input', e => { catQuery = e.target.value; draw(); });
-  $('#cPrint').onclick = () => printLabels(list);
+  $('#cPrint').onclick = () => printLabels(list, 'qr');
+  $('#cPrintBar').onclick = () => printLabels(list, 'bar');
   $$('.chip').forEach(c => c.onclick = () => {
     catFilter = c.dataset.f;
     $$('.chip').forEach(x => { x.classList.toggle('active', x === c); x.setAttribute('aria-pressed', x === c); });
@@ -1047,6 +1057,8 @@ function vRegister(editId){
 ============================================================================= */
 const LIBS = {
   jsqr:  ['https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', 'https://unpkg.com/jsqr@1.4.0/dist/jsQR.js'],
+  jsbarcode: ['https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js', 'https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js'],
+  zxing: ['https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js', 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js'],
   qrgen: ['https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js', 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js'],
 };
 const libCache = {};
@@ -1081,15 +1093,28 @@ function beep(){
   }catch{}
 }
 async function getDecoder(){
+  const FMT = ['qr_code','code_128','code_39','ean_13','ean_8','upc_a','upc_e','itf','codabar'];
   if('BarcodeDetector' in window){
     try{
-      if((await BarcodeDetector.getSupportedFormats()).includes('qr_code')){
-        const det = new BarcodeDetector({formats:['qr_code']});
+      const sup = await BarcodeDetector.getSupportedFormats();
+      const formats = FMT.filter(f => sup.includes(f));
+      if(formats.includes('qr_code') && formats.length > 1){
+        const det = new BarcodeDetector({formats});
         return async v => { const r = await det.detect(v); return r.length ? r[0].rawValue : null; };
       }
     }catch{}
   }
+  // Plano B (ex.: iPhone): jsQR para QR + ZXing para códigos de barras
   const jsQR = await loadLib('jsqr', jsQRReady);
+  let reader = null;
+  try{
+    const Z = await loadLib('zxing', () => window.ZXing || null);
+    const H = new Map();
+    H.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.ITF]);
+    H.set(Z.DecodeHintType.TRY_HARDER, true);
+    reader = new Z.MultiFormatReader(); reader.setHints(H);
+    reader.Z = Z;
+  }catch{}
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', {willReadFrequently:true});
   return v => {
     const w = v.videoWidth, h = v.videoHeight;
@@ -1099,7 +1124,14 @@ async function getDecoder(){
     ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
     const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const r = jsQR(img.data, img.width, img.height, {inversionAttempts:'dontInvert'});
-    return r ? r.data : null;
+    if(r) return r.data;
+    if(reader){
+      try{
+        const Z = reader.Z;
+        return reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)))).getText();
+      }catch{}
+    }
+    return null;
   };
 }
 function stopCamera(){
@@ -1128,7 +1160,7 @@ async function startCamera(onRead){
   st.className = 'stage scanning'; $('#sMsg').textContent = 'Abrindo câmera…';
   let decode;
   try{ decode = await getDecoder(); }
-  catch{ camHelp('Não foi possível carregar o leitor de QR code. Verifique a conexão com a internet.'); return; }
+  catch{ camHelp('Não foi possível carregar o leitor de códigos. Verifique a conexão com a internet.'); return; }
   try{
     cam.stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}}});
   }catch(err){
@@ -1144,7 +1176,7 @@ async function startCamera(onRead){
   if(!v || !document.body.contains(v)){ stopCamera(); return; } // usuário saiu da tela
   v.srcObject = cam.stream;
   try{ await v.play(); }catch{}
-  st.className = 'stage camera'; $('#sMsg').textContent = 'Aponte para o QR code da etiqueta';
+  st.className = 'stage camera'; $('#sMsg').textContent = 'Aponte para o QR code ou código de barras';
   $('#sCamClose').hidden = false;
   const tick = async () => {
     if(!cam.stream) return;
@@ -1170,36 +1202,50 @@ async function qrSvg(text){
   for(let r = 0; r < n; r++) for(let c = 0; c < n; c++) if(qr.isDark(r, c)) d += `M${c + q} ${r + q}h1v1h-1z`;
   return `<svg viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img" aria-label="QR code ${esc(text)}"><rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
 }
-const labelHtml = (p, svg) => `<div class="label">
+async function barSvg(text){
+  const JB = await loadLib('jsbarcode', () => window.JsBarcode || null);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  JB(svg, String(text), {format:'CODE128', displayValue:false, width:2, height:70, margin:10, background:'#ffffff', lineColor:'#000000'});
+  const w = parseFloat(svg.getAttribute('width')), h = parseFloat(svg.getAttribute('height'));
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('preserveAspectRatio', 'none');
+  svg.removeAttribute('width'); svg.removeAttribute('height'); svg.removeAttribute('style');
+  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Código de barras ' + text);
+  return svg.outerHTML;
+}
+let labelKind = 'qr';
+const labelHtml = (p, svg, kind = 'qr') => `<div class="label">
   <div class="label-top"><div class="logo-sm" role="img" aria-label="NewStock"></div><span>Alpha Tech Soluções</span></div>
-  <div class="label-qr">${svg}</div>
+  <div class="label-${kind === 'bar' ? 'bar' : 'qr'}">${svg}</div>
   <b class="label-name">${esc(p.name)}</b>
   <span class="label-code">${esc(p.code)}</span>
   <span class="label-loc">${loc(p)} · ${brandLabel(p.brand)}</span>
 </div>`;
 function closeLabel(){ $('#qrModal').hidden = true; }
 async function showLabel(id){
-  const p = products().find(x => x.id === id);
-  if(!p) return;
+  const p = products().find(x => x.id === id); if(!p) return;
   const m = $('#qrModal'), body = $('#qrBody'), pr = $('#qrPrint');
-  body.innerHTML = `<div class="empty">${ic('qr','xl')}Gerando etiqueta…</div>`;
-  pr.disabled = true; m.hidden = false; $('#qrCancel').focus();
+  const draw = async () => {
+    $$('#kindRow button').forEach(b => b.className = 'btn sm' + (b.dataset.k === labelKind ? '' : ' ghost'));
+    $('#qrTitle').textContent = labelKind === 'bar' ? 'Etiqueta de código de barras' : 'Etiqueta QR';
+    body.innerHTML = `<div class="empty">${ic(labelKind === 'bar' ? 'scan' : 'qr','xl')}Gerando etiqueta…</div>`; pr.disabled = true;
+    try{
+      const svg = await (labelKind === 'bar' ? barSvg : qrSvg)(p.code);
+      body.innerHTML = labelHtml(p, svg, labelKind) + '<p class="qr-tip">' + (labelKind === 'bar' ? 'Para testar, leia esta etiqueta com a câmera do Scanner.' : 'Para testar, escaneie esta etiqueta direto da tela com o celular.') + '</p>';
+      pr.disabled = false; pr.onclick = () => printLabels([p], labelKind);
+    }catch{
+      body.innerHTML = `<div class="empty">${ic('alert','xl')}Não foi possível gerar a etiqueta. Verifique a conexão com a internet.</div>`;
+    }
+  };
+  $$('#kindRow button').forEach(b => b.onclick = () => { labelKind = b.dataset.k; draw(); });
   $('#qrClose').onclick = $('#qrCancel').onclick = closeLabel;
-  m.onclick = e => { if(e.target === m) closeLabel(); };
-  try{
-    const svg = await qrSvg(p.code);
-    body.innerHTML = labelHtml(p, svg) + '<p class="qr-tip">Para testar, escaneie esta etiqueta direto da tela com o celular.</p>';
-    pr.disabled = false; pr.onclick = () => printLabels([p]);
-  }catch{
-    body.innerHTML = `<div class="empty">${ic('alert','xl')}Não foi possível gerar o QR code. Verifique a conexão com a internet.</div>`;
-  }
+  m.hidden = false; $('#qrCancel').focus(); draw();
 }
-async function printLabels(list){
+async function printLabels(list, kind = labelKind){
   if(!list.length){ toast('Nenhum produto para imprimir.', true); return; }
   let svgs;
-  try{ svgs = await Promise.all(list.map(p => qrSvg(p.code))); }
-  catch{ toast('Não foi possível gerar os QR codes. Verifique a internet.', true); return; }
-  $('#printArea').innerHTML = list.map((p, i) => labelHtml(p, svgs[i])).join('');
+  try{ svgs = await Promise.all(list.map(p => (kind === 'bar' ? barSvg : qrSvg)(p.code))); }
+  catch{ toast('Não foi possível gerar as etiquetas. Verifique a internet.', true); return; }
+  $('#printArea').innerHTML = list.map((p, i) => labelHtml(p, svgs[i], kind)).join('');
   try{ window.print(); }catch{ toast('Impressão indisponível aqui. Abra o arquivo no navegador.', true); }
 }
 
@@ -1297,7 +1343,7 @@ function quickMove(type, id){
 let scanning = false;
 function vScanner(){
   scanning = false;
-  $('#view').innerHTML = viewHead('Leitura de QR code', 'Scanner', 'Toque em Câmera e aponte para o QR code da etiqueta, ou digite o código (ou nome) e toque em Escanear. Exemplo: OF-1001.') + `
+  $('#view').innerHTML = viewHead('Leitura de QR code e código de barras', 'Scanner', 'Toque em Câmera e aponte para o QR code ou código de barras da etiqueta, ou digite o código (ou nome) e toque em Escanear. Exemplo: OF-1001.') + `
     <form class="card" id="sForm" novalidate>
       <div class="scan-row">
         <div class="field"><label for="sInput">Código ou nome</label>
@@ -1383,13 +1429,14 @@ function vHistory(){
   const draw = () => {
     const M = all.filter(m => histFilter === 'all' || m.type === histFilter).slice(0, 100);
     $('#hList').innerHTML = M.length ? `
-      <table class="htable"><thead><tr><th>Data e horário</th><th>Produto</th><th>Código</th><th>Tipo</th><th>Quantidade</th></tr></thead><tbody>
+      <table class="htable"><thead><tr><th>Data e horário</th><th>Produto</th><th>Código</th><th>Tipo</th><th>Quantidade</th><th>Responsável</th></tr></thead><tbody>
       ${M.map(m => { const d = fmtDate(m.date); return `<tr>
         <td class="c-date"><b>${d.date}</b><small>${d.time}</small></td>
         <td class="c-prod">${esc(m.name)}</td>
         <td class="c-code code">${esc(m.code)}</td>
         <td class="c-type"><span class="badge ${m.type}">${ic(m.type)}${m.type==='in'?'Entrada':'Retirada'}</span></td>
-        <td class="c-qty"><b class="q ${m.type}">${m.type==='in'?'+':'−'}${int(m.qty)}</b></td></tr>`; }).join('')}
+        <td class="c-qty"><b class="q ${m.type}">${m.type==='in'?'+':'−'}${int(m.qty)}</b></td>
+        <td class="c-user"><b>${esc(m.user || '—')}</b><small>${m.cpf ? 'CPF ' + cpfMask(m.cpf) : ''}</small></td></tr>`; }).join('')}
       </tbody></table>`
       : `<div class="empty">${ic('clock','xl')}${all.length ? 'Nenhuma movimentação deste tipo.' : 'Nenhuma movimentação registrada ainda. Faça uma entrada ou retirada para ver aqui.'}</div>`;
   };
